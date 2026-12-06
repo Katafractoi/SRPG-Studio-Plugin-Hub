@@ -1,5 +1,5 @@
 /*--------------------------------------------------------------------------
- 武器道具技能图标另行显示Extra Skill Row for Equipment/Item Skills V1.1
+ 武器道具技能图标另行显示Extra Skill Row for Equipment/Item Skills V1.2
 
  1. 在单位菜单中，原有技能列表不再显示来自武器或道具的技能。
  2. 武器 / 道具附带的技能会在技能区域下方另起一行进行显示。
@@ -24,6 +24,10 @@
  made by Katafract
  
  --------------------------------------------------------------------------
+ 2026-12-06  V1.2
+ - 键盘帮助模式可进入装备技能行，左右选择，取消退出。
+ - Keyboard help can enter the equipment row, inspect each visible icon and cancel.
+
  2025-12-14
  Bugfix (V1.1):
  - 修复在某些工程环境中，设置为“菜单隐藏”的技能仍会被绘制的问题。
@@ -163,7 +167,8 @@
     },
 
     setSkillArray: function (arr) {
-      this._scrollbar.setObjectArray(arr || []);
+      this._scrollbar.setObjectArray((arr || []).slice(0, EXTRA_COL));
+      if (this._scrollbar.getObjectCount()) this._scrollbar.setIndex(0);
     },
 
     getHelpText: function () {
@@ -179,6 +184,61 @@
     }
   });
 
+  // Private focus value: native UnitMenuHelp defines ITEM and SKILL only.
+  var EQUIP_HELP = {};
+
+  function focus(win, interaction) {
+    if (!interaction.setHelpMode()) return false;
+    if (interaction === win._equipSkillInteraction) win._unitMenuHelp = EQUIP_HELP;
+    else if (interaction === win._skillInteraction) win._unitMenuHelp = UnitMenuHelp.SKILL;
+    else win._unitMenuHelp = UnitMenuHelp.ITEM;
+    interaction._changeTopic();
+    return true;
+  }
+
+  function nextRow(win, source, dir) {
+    var extra = win._equipSkillInteraction, main = win._skillInteraction, items = win._itemInteraction;
+    var towardExtra = EXTRA_OFFSET_Y < 0 ? InputType.UP : InputType.DOWN;
+    if (!extra.isHelpAvailable()) return null;
+    if (source === items && !main.isHelpAvailable() &&
+        (dir === InputType.LEFT || dir === InputType.RIGHT)) return extra;
+    if (source === main && dir === towardExtra) return extra;
+    if (source === extra && (dir === InputType.UP || dir === InputType.DOWN)) {
+      if (dir !== towardExtra && main.isHelpAvailable()) return main;
+      if (items.isHelpAvailable()) return items;
+    }
+    return null;
+  }
+
+  function watchNavigation(win, source) {
+    var bar = source.getInteractionScrollbar();
+    var move = bar.moveScrollbarCursor;
+    bar.moveScrollbarCursor = function () {
+      var dir = move.apply(this, arguments);
+      if (!source.isHelpMode()) return dir;
+      var target = nextRow(win, source, dir);
+      if (target) {
+        // Suppress only the native transfer for this accepted direction.
+        // Activate the destination after all three interactions have ticked.
+        win._unitMenuHelp = EQUIP_HELP;
+        win._equipTransfer = {from: source, to: target};
+      }
+      return dir;
+    };
+  }
+
+  var originalHelpMode = UnitMenuBottomWindow.isHelpMode;
+  UnitMenuBottomWindow.isHelpMode = function () {
+    return originalHelpMode.apply(this, arguments) ||
+      (this._equipSkillInteraction && this._equipSkillInteraction.isHelpMode());
+  };
+
+  var originalEnterHelp = UnitMenuBottomWindow.setHelpMode;
+  UnitMenuBottomWindow.setHelpMode = function () {
+    return originalEnterHelp.apply(this, arguments) ||
+      focus(this, this._equipSkillInteraction);
+  };
+
   function getSkillBasePos(win, x, y) {
     var dy = win._itemInteraction.getInteractionScrollbar().getScrollbarHeight() + 14;
     return { x: x + 230, y: y + dy };
@@ -192,6 +252,10 @@
     _aliasSetUnitMenuData.call(this);
     this._equipSkillInteraction = createObject(EquipSkillInteraction);
     this._equipSkillArray = [];
+    this._equipTransfer = null;
+    watchNavigation(this, this._itemInteraction);
+    watchNavigation(this, this._skillInteraction);
+    watchNavigation(this, this._equipSkillInteraction);
   };
 
   /* ======================
@@ -201,6 +265,8 @@
   var _aliasSetSkillData = UnitMenuBottomWindow._setSkillData;
   UnitMenuBottomWindow._setSkillData = function (unit) {
     // ① 先跑原生（或其它插件已经改过的）逻辑 —— 隐藏规则就在这里生效
+    if (this._equipSkillInteraction.isHelpMode()) this._equipSkillInteraction.cancelInteraction();
+    this._equipTransfer = null;
     _aliasSetSkillData.call(this, unit);
 
     // ② 拿到“最终主栏数组”
@@ -238,6 +304,12 @@
   UnitMenuBottomWindow.moveWindowContent = function () {
     var r = _aliasMove.call(this);
     this._equipSkillInteraction.moveInteraction();
+    var transfer = this._equipTransfer;
+    this._equipTransfer = null;
+    if (transfer && transfer.from.isHelpMode()) {
+      transfer.from.cancelInteraction();
+      focus(this, transfer.to);
+    }
     return r;
   };
 
@@ -253,7 +325,6 @@
       var bx = pos.x + EXTRA_OFFSET_X;
       var by = pos.y + EXTRA_OFFSET_Y;
 
-      this._equipSkillInteraction.getInteractionScrollbar().drawScrollbar(bx, by);
 
       var count = Math.min(EXTRA_COL, this._equipSkillArray.length);
       for (var i = 0; i < count; i++) {
@@ -267,6 +338,7 @@
           GraphicsType.ICON
         );
       }
+      this._equipSkillInteraction.getInteractionScrollbar().drawScrollbar(bx, by);
     }
 
     // 再画原本内容（含主栏 + 你的属性 Tooltip 等）
@@ -283,7 +355,7 @@
 
   var _aliasGetHelpText = UnitMenuBottomWindow.getHelpText;
   UnitMenuBottomWindow.getHelpText = function () {
-    if (this._equipSkillInteraction.isTracingHelp()) {
+    if (this._equipSkillInteraction.isInteraction()) {
       return this._equipSkillInteraction.getHelpText();
     }
     return _aliasGetHelpText.call(this);
@@ -291,7 +363,7 @@
 
   var _aliasDrawInfo = UnitMenuBottomWindow._drawInfoWindow;
   UnitMenuBottomWindow._drawInfoWindow = function (x, y) {
-    if (!this._isTracingLocked && this._equipSkillInteraction.isTracingHelp()) {
+    if (!this._isTracingLocked && this._equipSkillInteraction.isInteraction()) {
       this._equipSkillInteraction.getInteractionWindow().drawWindow(x, y);
       return;
     }
